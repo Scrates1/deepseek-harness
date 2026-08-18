@@ -116,6 +116,7 @@ export namespace ModuleLoader {
       // pnpm's global virtual store keeps the platform package visible from
       // this entry package but not from its shared custom loader.
     }
+    if (process.env.NARB_DISABLE_OPTIONAL_PACKAGE === '1') return
     try {
       const entryPackage = 'node-addon-require-builtin'
       const entryRequire = createRequire(require.resolve(`${entryPackage}/package.json`))

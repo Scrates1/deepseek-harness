@@ -28,6 +28,6 @@ The platform package remains an optional dependency of `node-addon-require-built
 
 ## Consequences
 
-The fallback performs two additional package resolutions only after the normal native entry fails. If both native paths fail, Loader retains the ordinary dynamic-import behavior and its existing optional-peer semantics; this change does not broaden native platform support or improve that final diagnostic.
+The compatibility fallback performs three additional package resolutions only after the normal native entry fails, and it remains inactive when optional-package loading is explicitly disabled. If both native paths fail, Loader retains the ordinary dynamic-import behavior and its existing optional-peer semantics; this change does not broaden native platform support or improve that final diagnostic.
 
 `apps/cli/tests/native-loader-layout.spec.ts` copies the three real packages into separate roots, links the platform package only beneath its declared entry owner, proves the unmodified entry cannot load it, and requires `ModuleLoader.fromInternal()` to succeed without `--expose-internals` or ambient Node search paths.

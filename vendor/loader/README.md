@@ -49,4 +49,4 @@ For file-backed trees, use `@cordisjs/plugin-include`.
 
 ## Node internal loader access
 
-On Node 22 and later, bare plugin specifiers use the optional `node-addon-require-builtin` peer when Node internals are not exposed. If that entry cannot load its platform package through the ambient module search path, Loader resolves the custom loader and platform package from the entry package's own dependency directory. Installations therefore do not need to hoist the native platform package. Without either access path, Loader retains its ordinary dynamic-import fallback.
+On Node 22 and later, bare plugin specifiers use the optional `node-addon-require-builtin` peer when Node internals are not exposed. If that entry cannot load its platform package through the ambient module search path, Loader resolves the custom loader and platform package from the entry package's own dependency directory. Installations therefore do not need to hoist the native platform package. Setting `NARB_DISABLE_OPTIONAL_PACKAGE=1` disables both native optional-package paths. Without either access path, Loader retains its ordinary dynamic-import fallback.

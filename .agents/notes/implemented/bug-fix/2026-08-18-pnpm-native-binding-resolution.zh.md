@@ -28,6 +28,6 @@ Cordis 把原生桥接视为可选项，并在没有 Node 内部 ESM loader 的�
 
 ## Consequences
 
-仅当正常原生入口失败后，回退才会额外执行两次包解析。如果两条原生路径都失败，Loader 保留普通动态导入行为及现有的可选对等依赖（peer dependency）语义；本次变更不会扩大原生平台支持范围，也不会改善最终诊断。
+仅当正常原生入口失败后，兼容回退才会额外执行三次包解析；显式禁用可选包加载时，该回退保持不活动。如果两条原生路径都失败，Loader 保留普通动态导入行为及现有的可选对等依赖（peer dependency）语义；本次变更不会扩大原生平台支持范围，也不会改善最终诊断。
 
 `apps/cli/tests/native-loader-layout.spec.ts` 把三个真实包复制到彼此分离的根目录，只在声明平台包的入口所有者下链接该包，证明未经修正的入口无法加载它，并要求 `ModuleLoader.fromInternal()` 在没有 `--expose-internals` 或环境 Node 搜索路径的情况下成功。
