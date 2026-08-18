@@ -46,3 +46,7 @@ root.loader.update(id, { config: { enabled: false } })
 | `loader.locate(fiber?)` | Return the loader entry id that owns a fiber. |
 
 For file-backed trees, use `@cordisjs/plugin-include`.
+
+## Node internal loader access
+
+On Node 22 and later, bare plugin specifiers use the optional `node-addon-require-builtin` peer when Node internals are not exposed. If that entry cannot load its platform package through the ambient module search path, Loader resolves the custom loader and platform package from the entry package's own dependency directory. Installations therefore do not need to hoist the native platform package. Without either access path, Loader retains its ordinary dynamic-import fallback.

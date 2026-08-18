@@ -105,16 +105,40 @@ export type ModuleLoader = ModuleLoaderV1 | ModuleLoaderV2
 export namespace ModuleLoader {
   let _cachedLoader: ModuleLoader | undefined
 
+  interface RequireBuiltinBridge {
+    requireBuiltin(id: string): any
+  }
+
+  function requireNativeBuiltin(require: NodeRequire, id: string): any {
+    try {
+      return (require('node-addon-require-builtin') as RequireBuiltinBridge).requireBuiltin(id)
+    } catch {
+      // pnpm's global virtual store keeps the platform package visible from
+      // this entry package but not from its shared custom loader.
+    }
+    try {
+      const entryPackage = 'node-addon-require-builtin'
+      const entryRequire = createRequire(require.resolve(`${entryPackage}/package.json`))
+      const nativeLoader = entryRequire('node-addon-native-custom-loader') as {
+        optionalPackageName(packagePrefix: string): string
+      }
+      const bridge = entryRequire(nativeLoader.optionalPackageName(entryPackage)) as RequireBuiltinBridge
+      return bridge.requireBuiltin(id)
+    } catch {
+      // The native bridge is optional; ordinary imports retain the fallback.
+    }
+  }
+
   function requireInternal(id: string): any {
     const require = createRequire(import.meta.url)
     if (process.execArgv.includes('--expose-internals')) {
       try {
         return require(id)
-      } catch {}
+      } catch {
+        // The optional native bridge below supports unavailable internals.
+      }
     }
-    try {
-      return require('node-addon-require-builtin').requireBuiltin(id)
-    } catch {}
+    return requireNativeBuiltin(require, id)
   }
 
   export function fromInternal(): ModuleLoader | undefined {
