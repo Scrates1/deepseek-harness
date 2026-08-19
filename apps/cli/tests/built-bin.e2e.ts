@@ -54,6 +54,82 @@ interface ProfileLifecycleFixture {
   interrupt: string
 }
 
+interface TwoAnchorFixture {
+  home: string
+  ready: string
+  interrupt: string
+}
+
+/**
+ * A profile that shadows one installation-owned row package and supplies one
+ * profile-only row package. The probe records which system-prompt package won.
+ */
+function createTwoAnchorFixture(): TwoAnchorFixture {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-profile-two-anchor-'))
+  const ready = join(home, 'ready')
+  const interrupt = join(home, 'interrupt')
+  const profileDir = join(home, 'profiles', 'two-anchor')
+  const modulesDir = join(profileDir, 'node_modules')
+  const bundleDir = join(modulesDir, 'dsh-two-anchor-bundle')
+  const probeDir = join(modulesDir, 'dsh-two-anchor-probe')
+  const shadowDir = join(modulesDir, '@deepseek-ai', 'dsh-system-prompt')
+  for (const dir of [bundleDir, probeDir, shadowDir]) mkdirSync(dir, { recursive: true })
+  writeFileSync(join(profileDir, 'package.json'), JSON.stringify({
+    name: 'dsh-profile-two-anchor',
+    private: true,
+    dependencies: {},
+    dsh: { profile: { bundles: ['dsh-two-anchor-bundle'] } },
+  }, undefined, 2))
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), '[]\n')
+  writeFileSync(join(bundleDir, 'package.json'), JSON.stringify({
+    name: 'dsh-two-anchor-bundle',
+    version: '0.0.0',
+    dsh: { bundle: { patch: './cordis.patch.yml' } },
+  }, undefined, 2))
+  writeFileSync(join(bundleDir, 'cordis.patch.yml'), [
+    '- insert:',
+    '    - id: system-prompt',
+    "      name: '@deepseek-ai/dsh-system-prompt'",
+    '    - id: two-anchor-probe',
+    '      name: dsh-two-anchor-probe',
+    '',
+  ].join('\n'))
+  writeFileSync(join(shadowDir, 'package.json'), JSON.stringify({
+    name: '@deepseek-ai/dsh-system-prompt',
+    version: '0.0.0-shadow',
+    type: 'module',
+    exports: './index.mjs',
+  }, undefined, 2))
+  writeFileSync(join(shadowDir, 'index.mjs'), [
+    'export function apply(ctx) {',
+    "  ctx.provide('systemPrompt', { profileShadow: true })",
+    '}',
+    '',
+  ].join('\n'))
+  writeFileSync(join(probeDir, 'package.json'), JSON.stringify({
+    name: 'dsh-two-anchor-probe',
+    version: '0.0.0',
+    type: 'module',
+    exports: './index.mjs',
+  }, undefined, 2))
+  writeFileSync(join(probeDir, 'index.mjs'), [
+    "import { existsSync, writeFileSync } from 'node:fs'",
+    "export const inject = ['systemPrompt']",
+    'export function apply(ctx) {',
+    "  writeFileSync(process.env.RAW_READY_FILE, ctx.systemPrompt.profileShadow === true ? 'profile-shadow' : 'installation')",
+    '  let interrupted = false',
+    '  const heartbeat = setInterval(() => {',
+    '    if (interrupted || !existsSync(process.env.RAW_INTERRUPT_FILE)) return',
+    '    interrupted = true',
+    "    process.emit('SIGTERM')",
+    '  }, 20)',
+    '  ctx.effect(() => () => { clearInterval(heartbeat) })',
+    '}',
+    '',
+  ].join('\n'))
+  return { home, ready, interrupt }
+}
+
 /**
  * A minimal custom profile: one lifecycle-marker plugin bundle listed in
  * dsh.profile.bundles, no dsh-base — proving out-of-box composition machinery without
@@ -141,6 +217,19 @@ function startProfileLifecycle(fixture: ProfileLifecycleFixture, args: readonly 
       RAW_READY_FILE: fixture.ready,
       RAW_SETTLED_FILE: fixture.settled,
       RAW_DISPOSED_FILE: fixture.disposed,
+      RAW_INTERRUPT_FILE: fixture.interrupt,
+    },
+  })
+}
+
+function startTwoAnchorProfile(fixture: TwoAnchorFixture) {
+  return execa(process.execPath, [dshBin, '--profile', 'two-anchor'], {
+    cwd: fixture.home,
+    input: '',
+    reject: false,
+    env: {
+      DSH_HOME: fixture.home,
+      RAW_READY_FILE: fixture.ready,
       RAW_INTERRUPT_FILE: fixture.interrupt,
     },
   })
@@ -487,6 +576,22 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
       expect(result.exitCode, `${result.stderr}\nstdout:\n${result.stdout}\nsignal: ${String(result.signal)}`).toBe(0)
       expect(result.signal).toBeUndefined()
       expect(existsSync(fixture.disposed)).toBe(true)
+    } finally {
+      child.kill('SIGKILL')
+      rmSync(fixture.home, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  it('loads installation-owned row packages before profile shadows and falls back for profile-only rows', async () => {
+    const fixture = createTwoAnchorFixture()
+    const child = startTwoAnchorProfile(fixture)
+    try {
+      await waitForFile(fixture.ready)
+      expect(readFileSync(fixture.ready, 'utf8')).toBe('installation')
+      requestProfileShutdown(child, fixture)
+      const result = await child
+      expect(result.exitCode, `${result.stderr}\nstdout:\n${result.stdout}\nsignal: ${String(result.signal)}`).toBe(0)
+      expect(result.signal).toBeUndefined()
     } finally {
       child.kill('SIGKILL')
       rmSync(fixture.home, { recursive: true, force: true })

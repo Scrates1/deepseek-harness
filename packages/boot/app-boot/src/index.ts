@@ -6,10 +6,10 @@
  * @module @deepseek-ai/dsh-app-boot
  */
 
-import { pathToFileURL } from 'node:url'
-import { readFileSync } from 'node:fs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { existsSync, readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
-import { basename, dirname, isAbsolute, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import * as yaml from 'js-yaml'
 import { Context, type FiberState } from '@deepseek-ai/cordis'
 import Loader, { type Entry, type EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
@@ -198,6 +198,56 @@ export function loadLayeredEnv(
 }
 
 const bootstrapIncludes = new WeakMap<Context, Entry>()
+
+/**
+ * Return the package directory named by a bare module specifier.
+ * Subpaths belong to the same package; URL schemes and package-import aliases
+ * have no package directory to probe and therefore keep the first base.
+ */
+function packageNameOf(specifier: string): string | undefined {
+  if (specifier.startsWith('@')) {
+    const [scope, name] = specifier.split('/')
+    return scope !== undefined && name !== undefined ? `${scope}/${name}` : undefined
+  }
+  const [name] = specifier.split('/')
+  return name !== undefined && name !== '' && !name.startsWith('#') && !name.includes(':')
+    ? name
+    : undefined
+}
+
+/**
+ * Whether `baseUrl`'s ESM ancestor walk contains `packageName`. Walk the
+ * ancestors directly: `require.resolve.paths()` also returns `NODE_PATH` and
+ * other CommonJS global paths that Node's ESM importer will not use.
+ */
+function hasPackage(baseUrl: string, packageName: string): boolean {
+  let dir = dirname(fileURLToPath(baseUrl))
+  while (true) {
+    if (existsSync(join(dir, 'node_modules', packageName, 'package.json'))) return true
+    const parent = dirname(dir)
+    if (parent === dir) return false
+    dir = parent
+  }
+}
+
+/**
+ * Select one bare-module base without evaluating the module. A string retains
+ * the closed-host contract. An ordered list chooses the first base whose
+ * package is present and leaves the last base authoritative for the final
+ * resolution diagnostic when no earlier base owns it.
+ */
+function selectBareModuleBaseUrl(
+  specifier: string,
+  baseUrls: string | readonly string[],
+): string | undefined {
+  if (typeof baseUrls === 'string') return baseUrls
+  const packageName = packageNameOf(specifier)
+  if (packageName === undefined) return baseUrls[0]
+  for (const baseUrl of baseUrls.slice(0, -1)) {
+    if (hasPackage(baseUrl, packageName)) return baseUrl
+  }
+  return baseUrls.at(-1)
+}
 
 // The include's YAML dialect (`!!js` scalars become expression nodes the
 // Loader interpolates against each entry's injection-ready context), imported
@@ -477,8 +527,10 @@ function groupedDump(
  * @param ctx - context carrying an initialized Loader service.
  * @param absoluteConfigPath - absolute YAML or JSON configuration path.
  * @param patches - initial app and user patches, applied in order.
- * @param bareModuleBaseUrl - optional installed-host base for bare package
- * names; relative names continue to resolve beside the configuration file.
+ * @param bareModuleBaseUrls - optional installed-host base, or ordered bases,
+ * for bare package names. An ordered list selects the first base containing
+ * the package and uses its last base for the final resolution diagnostic;
+ * relative names continue to resolve beside the configuration file.
  * @returns the created root Include entry, or `undefined` when a surface
  * disposed the whole tree (taking the Loader service with it) while the
  * transactional create was still settling entry lifecycle.
@@ -487,9 +539,9 @@ export async function mountRootInclude(
   ctx: Context,
   absoluteConfigPath: string,
   patches: readonly PatchOptions[] = [],
-  bareModuleBaseUrl?: string,
+  bareModuleBaseUrls?: string | readonly string[],
 ): Promise<Entry | undefined> {
-  ctx.loader.builtins.include = bareModuleBaseUrl === undefined
+  ctx.loader.builtins.include = bareModuleBaseUrls === undefined
     ? Include
     : class HostResolvedRootInclude extends Include {
       override import(name: string, getOuterStack?: () => string[]): unknown {
@@ -499,7 +551,9 @@ export async function mountRootInclude(
         /* v8 ignore next -- Node supplies the internal loader; this preserves the
            original diagnostic for hypothetical embedders without it. */
         if (internal === undefined) return super.import(specifier, getOuterStack)
-        return internal.import(specifier, bareModuleBaseUrl, {})
+        const baseUrl = selectBareModuleBaseUrl(specifier, bareModuleBaseUrls)
+        if (baseUrl === undefined) return super.import(specifier, getOuterStack)
+        return internal.import(specifier, baseUrl, {})
       }
     }
   // `cordis:group` alongside it: a group row is how a composition gives one
@@ -728,7 +782,9 @@ export async function assertEntriesActivated(ctx: Context, binName: string): Pro
  * Boot the Loader against `absoluteConfigPath` and return only after the whole
  * tree settles. Relative entry names resolve against the config directory;
  * bare package names resolve there by default or against an explicit
- * `bareModuleBaseUrl` for closed packaged runtimes. The bootstrap include
+ * `bareModuleBaseUrls` for packaged runtimes. A string makes one closed host
+ * authoritative; an ordered list picks the first base containing each
+ * package and leaves the last as the diagnostic fallback. The bootstrap include
  * is statically imported and mounted as the `cordis:include` builtin, loading
  * through the ambient module pipeline (vite/tsx/plain ESM). The package build
  * embeds Include while leaving Loader external, so the built include tree and
@@ -745,9 +801,9 @@ export async function assertEntriesActivated(ctx: Context, binName: string): Pro
  * @param patches - optional overlay patches applied over the included tree
  * (see {@link loadOptionalPatches}); an empty list mounts none.
  * @param prepare - optional host setup run after Loader installation and before any config-tree entry mounts.
- * @param bareModuleBaseUrl - optional installed-host base for bare package
- * names; use it when the host, rather than the configuration project, owns the
- * complete plugin set.
+ * @param bareModuleBaseUrls - optional installed-host base, or ordered bases,
+ * for bare package names. Use a string when the host owns the complete plugin
+ * set, or an ordered list when later bases may supply additional packages.
  * @returns the root context once every entry has started, or as soon as a
  * surface disposed the tree while startup was still in flight.
  * @throws a labelled error after disposing the partial context — `host
@@ -759,7 +815,7 @@ export async function boot(
   absoluteConfigPath: string,
   patches?: PatchOptions[],
   prepare?: (ctx: Context) => Promise<void> | void,
-  bareModuleBaseUrl?: string,
+  bareModuleBaseUrls?: string | readonly string[],
 ): Promise<Context> {
   const ctx = new Context()
   // Two failure labels: `prepare` runs before any config-tree entry mounts,
@@ -771,7 +827,7 @@ export async function boot(
     await ctx.plugin(Loader)
     await prepare?.(ctx)
     stage = 'plugin tree failed to load'
-    await mountRootInclude(ctx, absoluteConfigPath, patches, bareModuleBaseUrl)
+    await mountRootInclude(ctx, absoluteConfigPath, patches, bareModuleBaseUrls)
     // A surface can finish and dispose the whole tree while startup is still
     // in flight, before the last entry settles. The Loader service goes with
     // it, and the activation audit describes a live tree — reading `ctx.loader`

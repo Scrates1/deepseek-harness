@@ -36,7 +36,7 @@ The tree composes over an empty root:
 - then the profile's `cordis.patch.yml`, then the home-level `$DSH_HOME/cordis.patch.yml`
 - then `--patch` overlays
 
-Bundles named in `dsh.profile.bundles` resolve from the dsh installation first (`@deepseek-ai/dsh-base`, `@deepseek-ai/dsh-web-app`, `@deepseek-ai/dsh-headless`), then from the profile's own `node_modules`, where pnpm installs out-of-tree plugins.
+Bundles named in `dsh.profile.bundles` and bare package names in their composed root rows resolve from the dsh installation's healed dependency closure first, then from the profile's own `node_modules`. Thus shipped packages (`@deepseek-ai/dsh-base`, `@deepseek-ai/dsh-web-app`, `@deepseek-ai/dsh-headless`, and their row plugins) cannot be shadowed by profile-local duplicates, while a package absent from the installation remains loadable as an out-of-tree profile plugin managed by pnpm.
 
 Use `--dump-default-config` and `--dump-config` to inspect the composed tree without booting it.
 

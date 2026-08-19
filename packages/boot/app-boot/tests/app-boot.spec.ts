@@ -564,8 +564,10 @@ describe('boot', () => {
     const absolutePlugin = join(dir, 'absolute.mjs')
     const shadow = join(dir, 'node_modules', '@deepseek-ai', 'dsh-system-prompt')
     const harnessPlugin = join(harness, 'node_modules', '@deepseek-ai', 'dsh-system-prompt')
+    const profileOnlyPlugin = join(dir, 'node_modules', 'profile-only-plugin')
     mkdirSync(shadow, { recursive: true })
     mkdirSync(harnessPlugin, { recursive: true })
+    mkdirSync(profileOnlyPlugin, { recursive: true })
     writeFileSync(join(shadow, 'package.json'), JSON.stringify({
       name: '@deepseek-ai/dsh-system-prompt',
       type: 'module',
@@ -585,6 +587,17 @@ describe('boot', () => {
     writeFileSync(join(harnessPlugin, 'index.mjs'), [
       'export function apply(ctx) {',
       '  ctx.provide("harnessPluginLoaded", true)',
+      '}',
+      '',
+    ].join('\n'))
+    writeFileSync(join(profileOnlyPlugin, 'package.json'), JSON.stringify({
+      name: 'profile-only-plugin',
+      type: 'module',
+      exports: './index.mjs',
+    }))
+    writeFileSync(join(profileOnlyPlugin, 'index.mjs'), [
+      'export function apply(ctx) {',
+      '  ctx.provide("profileOnlyPluginLoaded", true)',
       '}',
       '',
     ].join('\n'))
@@ -623,6 +636,104 @@ describe('boot', () => {
     } finally {
       await ctx.fiber.dispose()
     }
+    const fallbackPath = join(dir, 'fallback-owned.cordis.yml')
+    writeFileSync(fallbackPath, [
+      ...entries,
+      '- id: profile-only',
+      '  name: profile-only-plugin',
+      '',
+    ].join('\n'))
+    const fallback = await boot(NAME, fallbackPath, undefined, undefined, [
+      harnessBaseUrl,
+      pathToFileURL(fallbackPath).href,
+    ])
+    try {
+      expect(fallback.get('harnessPluginLoaded')).toBe(true)
+      expect(fallback.get('shadowPluginLoaded')).toBeUndefined()
+      expect(fallback.get('profileOnlyPluginLoaded')).toBe(true)
+      expect(fallback.get('relativePluginLoaded')).toBe(true)
+    } finally {
+      await fallback.fiber.dispose()
+    }
+  })
+
+  it('does not hide a broken authoritative package by falling back to a profile copy', async () => {
+    const dir = tmp()
+    const harness = tmp()
+    const packageName = 'broken-authoritative-plugin'
+    const shadow = join(dir, 'node_modules', packageName)
+    const authoritative = join(harness, 'node_modules', packageName)
+    mkdirSync(shadow, { recursive: true })
+    mkdirSync(authoritative, { recursive: true })
+    writeFileSync(join(shadow, 'package.json'), JSON.stringify({
+      name: packageName,
+      type: 'module',
+      exports: './index.mjs',
+    }))
+    writeFileSync(join(shadow, 'index.mjs'), 'export function apply() {}\n')
+    writeFileSync(join(authoritative, 'package.json'), JSON.stringify({
+      name: packageName,
+      type: 'module',
+      exports: './missing.mjs',
+    }))
+    const configPath = join(dir, 'cordis.yml')
+    writeFileSync(configPath, `- id: broken\n  name: ${packageName}\n`)
+    await expect(boot(NAME, configPath, undefined, undefined, [
+      pathToFileURL(join(harness, 'entry.mjs')).href,
+      pathToFileURL(configPath).href,
+    ])).rejects.toThrow('missing.mjs')
+  })
+
+  it('supports non-package specifiers and treats an empty ordered base list as config-owned', async () => {
+    const dir = tmp()
+    const plugin = join(dir, 'node_modules', 'profile-plugin')
+    mkdirSync(plugin, { recursive: true })
+    writeFileSync(join(plugin, 'package.json'), JSON.stringify({
+      name: 'profile-plugin',
+      type: 'module',
+      exports: './index.mjs',
+    }))
+    writeFileSync(join(plugin, 'index.mjs'), [
+      'export function apply(ctx) {',
+      '  ctx.provide("profilePluginLoaded", true)',
+      '}',
+      '',
+    ].join('\n'))
+
+    const dataPlugin = `data:text/javascript,${encodeURIComponent([
+      'export function apply(ctx) {',
+      '  ctx.provide("dataPluginLoaded", true)',
+      '}',
+    ].join('\n'))}`
+    const configPath = join(dir, 'cordis.yml')
+    writeFileSync(configPath, `- id: data\n  name: ${JSON.stringify(dataPlugin)}\n`)
+    const data = await boot(NAME, configPath, undefined, undefined, [
+      pathToFileURL(join(tmp(), 'entry.mjs')).href,
+      pathToFileURL(configPath).href,
+    ])
+    try {
+      expect(data.get('dataPluginLoaded')).toBe(true)
+    } finally {
+      await data.fiber.dispose()
+    }
+
+    writeFileSync(configPath, '- id: profile\n  name: profile-plugin\n')
+    const profile = await boot(NAME, configPath, undefined, undefined, [])
+    try {
+      expect(profile.get('profilePluginLoaded')).toBe(true)
+    } finally {
+      await profile.fiber.dispose()
+    }
+  })
+
+  it('leaves malformed scoped specifiers to the authoritative importer diagnostic', async () => {
+    const dir = tmp()
+    const configPath = join(dir, 'cordis.yml')
+    writeFileSync(configPath, "- id: malformed\n  name: '@'\n")
+    await expect(boot(NAME, configPath, undefined, undefined, [
+      pathToFileURL(join(tmp(), 'entry.mjs')).href,
+      pathToFileURL(configPath).href,
+    ])).rejects.toThrow()
   })
 
   it('runs host preparation before the Loader tree mounts', async () => {

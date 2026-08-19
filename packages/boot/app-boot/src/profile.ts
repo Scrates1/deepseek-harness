@@ -12,13 +12,13 @@
  * an empty entry list, then the profile's own patches, then any launcher
  * layers (`--patch` files and flag-derived patches).
  *
- * Module resolution is two-anchor by construction: a bundle name resolves
- * first from the dsh installation (the launcher's own package), then from the
- * profile directory. The Loader's `baseUrl` is the profile directory, whose
- * `node_modules` pnpm manages for out-of-tree plugins, while the maintained
+ * Module resolution is two-anchor by construction: bundle names and bare
+ * packages in the composed root rows resolve first from the dsh installation
+ * (the launcher's own package), then from the profile directory. The latter's
+ * `node_modules` is pnpm-managed for out-of-tree plugins, while the maintained
  * flat fallback directory `$DSH_HOME/profiles/node_modules` (one symlink per
- * package the installation's app and bundles depend on) makes every in-box
- * plugin Node-resolvable from any profile through the ordinary parent-walk.
+ * package the installation's app and bundles depend on) keeps in-box peers and
+ * nested plugin imports Node-resolvable through the ordinary parent-walk.
  * @module @deepseek-ai/dsh-app-boot/profile
  */
 
